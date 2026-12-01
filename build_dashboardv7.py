@@ -755,8 +755,9 @@ def build_heatmap(df_z, df_anova, sample_cols):
     df_anova = df_anova.copy()
     if 'qvalue' not in df_anova.columns and 'p.adj' in df_anova.columns:
         df_anova['qvalue'] = df_anova['p.adj']     # Deimos : p.adj de l'ANOVA (BH)
-    keep = [c for c in ['Protein.Group', 'Cluster_ID', 'qvalue', 'significant']
-            if c in df_anova.columns]
+    # Genes : étiquette des lignes (Zscore_Heatmap ne porte que Protein.Group).
+    keep = [c for c in ['Protein.Group', 'Cluster_ID', 'qvalue', 'significant', 'Genes']
+            if c in df_anova.columns and (c == 'Protein.Group' or c not in df_z.columns)]
     df_z_m = df_z.merge(df_anova[keep], on='Protein.Group', how='left') \
         if 'Protein.Group' in df_z.columns and 'Protein.Group' in keep else df_z.copy()
     if 'significant' in df_z_m.columns:
@@ -1250,11 +1251,16 @@ def build_module_trait(wgcna_path, df_comp, sample_cols, cond_map):
         print(f"  [warn] build_module_trait : {e}")
         return {}
 
-    df_merged = df_wgcna.merge(
-        df_comp[['name'] + [c for c in sample_cols if c in df_comp.columns]]
-              .rename(columns={'name': 'Gene_Name'}),
-        on='Gene_Name', how='inner'
-    )
+    # Même clé que Deimos (unique_protein_ids) : 'name' s'il est unique, sinon le
+    # Protein.Group complet (groupes emboîtés de même 1re accession).
+    comp = df_comp[['name'] + (['Protein.Group'] if 'Protein.Group' in df_comp.columns else [])
+                   + [c for c in sample_cols if c in df_comp.columns]].copy()
+    nm = comp['name'].astype(str)
+    if 'Protein.Group' in comp.columns:
+        nm = nm.where(~nm.duplicated(keep=False), comp['Protein.Group'].astype(str))
+    comp = comp.drop(columns=[c for c in ('name', 'Protein.Group') if c in comp.columns])
+    comp.insert(0, 'Gene_Name', nm.values)
+    df_merged = df_wgcna.merge(comp, on='Gene_Name', how='inner')
     if df_merged.empty:
         return {}
 

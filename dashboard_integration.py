@@ -107,18 +107,23 @@ def prepare_dashboard_files(main_xlsx: str, design: pd.DataFrame,
                 lbl = re.sub(r"^LFQ\.intensity\.", "", str(c))
                 if lbl in label_map:
                     lfq_rename[c] = label_map[lbl]
-            key_col = "name" if "name" in df_brut.columns else "Protein.Group"
+            # Clé = Protein.Group (unique dans un pg_matrix DIA-NN). 'name' (1re
+            # accession) se répète pour des groupes emboîtés de même tête : la
+            # jointure devenait n x n (Tolc : 9 301 lignes au lieu de 7 439) et
+            # les intensités passaient d'un groupe à son frère.
+            key_col = "Protein.Group" if "Protein.Group" in df_brut.columns else "name"
             if lfq_rename and key_col in df_brut.columns:
                 intensity_df = df_brut[[key_col] + list(lfq_rename.keys())].copy()
                 intensity_df = intensity_df.rename(columns=lfq_rename)
-                intensity_df = intensity_df.rename(columns={key_col: "name"})
+                intensity_df[key_col] = intensity_df[key_col].astype(str)
+                intensity_df = intensity_df.drop_duplicates(key_col)
                 # IMPORTANT: the dashboard (PCA, scatter, CV, violin) expects
                 # intensities on a log2 scale, as the original R pipeline did.
                 # The LFQ values in raw_data are RAW (up to several
                 # millions) → without log2, the PCA produces huge values
                 # (pc1 ~ -6e6) and the scatter rendering freezes the browser.
                 import numpy as _np
-                val_cols = [c for c in intensity_df.columns if c != "name"]
+                val_cols = [c for c in intensity_df.columns if c != key_col]
                 for c in val_cols:
                     vals = pd.to_numeric(intensity_df[c], errors="coerce")
                     # log2(x) for x>0, NaN otherwise (missing/zero values)
@@ -149,11 +154,15 @@ def prepare_dashboard_files(main_xlsx: str, design: pd.DataFrame,
 
             if s == "Differential_Expression":
                 df = _rename_sample_columns(df, label_map)
-                # Inject per-sample intensities (merge on 'name')
-                if intensity_df is not None and "name" in df.columns:
+                # Inject per-sample intensities (merge on Protein.Group, unique)
+                ikey = (intensity_df.columns[0] if intensity_df is not None else None)
+                if intensity_df is not None and ikey in df.columns:
                     new_cols = [c for c in intensity_df.columns
-                                if c == "name" or c not in df.columns]
-                    df = df.merge(intensity_df[new_cols], on="name", how="left")
+                                if c == ikey or c not in df.columns]
+                    left = df[ikey].astype(str)
+                    df = (df.assign(**{ikey: left})
+                            .merge(intensity_df[new_cols], on=ikey, how="left",
+                                   validate="many_to_one"))
             elif s == "Zscore_Heatmap":
                 df = _rename_sample_columns(df, label_map)
             elif s == "Log2_Impute":

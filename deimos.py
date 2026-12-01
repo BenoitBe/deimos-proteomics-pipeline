@@ -1204,7 +1204,8 @@ def export_perseverance_sheet(wb, correspondence_df: pd.DataFrame, _write_df,
 def build_peptide_count_table(pr_path: str, protein_names: list,
                               count_level: str = "peptide",
                               sample_labels: "list | None" = None,
-                              pg_path: "str | None" = None) -> "pd.Series | None":
+                              pg_path: "str | None" = None,
+                              protein_groups: "list | None" = None) -> "pd.Series | None":
     """
     Construit la count table DEqMS depuis le report.pr_matrix.tsv de DIA-NN.
 
@@ -1226,10 +1227,16 @@ def build_peptide_count_table(pr_path: str, protein_names: list,
                     tous les runs du fichier sont utilisés (comportement antérieur),
                     y compris ceux exclus du design.
     pg_path       : pg_matrix de la même recherche (appariement des runs)
+    protein_groups: Protein.Group complets des protéines filtrées (même ordre que
+                    protein_names). Fournis, le comptage se fait par Protein.Group
+                    et la Series est indexée par eux : regrouper par 1re accession
+                    donnait à des groupes emboîtés de même tête (P1;P2 et P1;P2;P3)
+                    le comptage de l'union de leurs précurseurs.
 
     Returns
     -------
-    pd.Series indexée par 'name', valeurs = min count across runs (≥ 1).
+    pd.Series indexée par 'name' (ou par Protein.Group si protein_groups est
+    donné), valeurs = min count across runs (≥ 1).
     None si le fichier est absent ou illisible.
     """
     if not pr_path or not os.path.exists(pr_path):
@@ -1283,8 +1290,12 @@ def build_peptide_count_table(pr_path: str, protein_names: list,
                 print(f"  [WARN] DEqMS count: {n_miss} analysed sample(s) not matched in "
                       f"the pr_matrix — minimum taken over all its runs.")
 
-        # 'name' protéine = 1er Protein.Group
-        pr["_name"] = pr["Protein.Group"].astype(str).str.split(";").str[0]
+        # Clé protéine : Protein.Group complet si fourni (unique), sinon 1re accession
+        if protein_groups is not None:
+            pr["_name"] = pr["Protein.Group"].astype(str)
+            protein_names = [str(p) for p in protein_groups]
+        else:
+            pr["_name"] = pr["Protein.Group"].astype(str).str.split(";").str[0]
 
         # Pour chaque run : compter les peptides distincts quantifiés (>0, non-NA) par protéine
         # On construit une matrice protéine × run de comptages
@@ -2276,6 +2287,16 @@ def apply_batch_covariate(design_mat, all_cols, conditions,
     return ext_mat, ext_cols
 
 
+def _pep_count_keys(meta: pd.DataFrame, pep_count: pd.Series):
+    """Clés d'alignement du comptage DEqMS sur meta : Protein.Group quand le
+    comptage est indexé par Protein.Group (build_peptide_count_table avec
+    protein_groups), sinon 'name' (ancien comportement)."""
+    if ("Protein.Group" in meta.columns and pep_count is not None
+            and pep_count.index.isin(meta["Protein.Group"].astype(str)).any()):
+        return meta["Protein.Group"].astype(str).values
+    return meta["name"].values if "name" in meta.columns else None
+
+
 def run_differential_analysis(mat_imp: pd.DataFrame, mat_filt: pd.DataFrame,
                                meta: pd.DataFrame, design: pd.DataFrame,
                                params: dict, out_dir: str, n_iter: int = 100,
@@ -2414,7 +2435,7 @@ def run_differential_analysis(mat_imp: pd.DataFrame, mat_filt: pd.DataFrame,
     #     diagnostic de missingness objective le choix d'imputation) ---
     deqms_diag = None
     if pep_count is not None:
-        names_order = meta["name"].values if "name" in meta.columns else None
+        names_order = _pep_count_keys(meta, pep_count)
         pc_for_diag = (pep_count.reindex(names_order).values
                        if names_order is not None else pep_count.values)
         deqms_diag = diagnose_deqms_reliability(
@@ -2433,7 +2454,7 @@ def run_differential_analysis(mat_imp: pd.DataFrame, mat_filt: pd.DataFrame,
     use_deqms = pep_count is not None
     if use_deqms:
         # Aligner le comptage sur l'ordre des protéines (df_results utilise meta['name'])
-        names_order = meta["name"].values if "name" in meta.columns else None
+        names_order = _pep_count_keys(meta, pep_count)
         if names_order is not None:
             pc_aligned = pep_count.reindex(names_order).values
         else:
@@ -2713,6 +2734,21 @@ def volcano_axis(df_results: pd.DataFrame, cname: str, params: dict):
     return p_raw, cut, "p.value"
 
 
+def volcano_labels(df_results: pd.DataFrame, params: dict) -> np.ndarray:
+    """Étiquettes des protéines significatives sur les volcanos (clé volcano_label).
+
+    name (défaut) : identifiant ('name', 1re accession du Protein.Group) ;
+    gene          : 1er symbole de la colonne Genes, l'identifiant si Genes est vide.
+    """
+    ids = df_results["name"].astype(str).to_numpy(dtype=object)
+    if str(params.get("volcano_label", "name")).lower() != "gene" or "Genes" not in df_results.columns:
+        return ids
+    g = (df_results["Genes"].fillna("").astype(str)
+         .str.replace(r";.*", "", regex=True).str.strip().to_numpy(dtype=object))
+    empty = np.isin(g, ["", "nan", "None", "NaN", "|"])
+    return np.where(empty, ids, g)
+
+
 def _neglog10(p):
     return -np.log10(np.maximum(np.asarray(p, float), P_FLOOR))
 
@@ -2756,7 +2792,7 @@ def plot_volcanoes(df_results: pd.DataFrame, contrast_names: list,
             continue
         d, _, _, up, down = volcano_status(df_results, cname, params)
         p_axis, cut, y_name = volcano_axis(df_results, cname, params)
-        nm = df_results["name"].values
+        nm = volcano_labels(df_results, params)
 
         status = np.full(len(d), "Not significant", dtype=object)
         status[up] = "Up regulated"
@@ -3203,7 +3239,8 @@ def _place_driver_labels(ax, L: np.ndarray, drivers: dict, labels, colors: dict,
 def plot_pca_loadings(mat_imp: pd.DataFrame, meta: pd.DataFrame, design: pd.DataFrame,
                       df_results: pd.DataFrame, contrast_names: list,
                       cluster_mapping: list, params: dict, out_dir: str,
-                      n_drivers: "int | None" = None):
+                      n_drivers: "int | None" = None,
+                      cluster_ids: "np.ndarray | None" = None):
     """Score plot (échantillons) et loading plot (protéines) côte à côte, sur la même
     PCA que plot_pca : une protéine à droite en B est plus abondante dans les
     échantillons à droite en A.
@@ -3220,7 +3257,12 @@ def plot_pca_loadings(mat_imp: pd.DataFrame, meta: pd.DataFrame, design: pd.Data
     les conditions situées de ce côté du score plot.
     Retourne (figure, loadings PC1-PC3 par protéine, scores PC1-PC3 par échantillon) ;
     (None, None, None) en cas d'échec. Les deux tables sont écrites dans l'Excel
-    (PCA_Loadings, PCA_Scores) et relues par le dashboard (même PCA, mêmes axes)."""
+    (PCA_Loadings, PCA_Scores) et relues par le dashboard (même PCA, mêmes axes).
+
+    cluster_ids : cluster ANOVA de chaque ligne de meta ("" = non significative),
+    aligné par position. Préféré à cluster_mapping, indexé par 'name' (1re
+    accession), qui recopie le cluster d'un groupe sur son frère emboîté de même
+    tête."""
     try:
         fit = _pca_fit(mat_imp)
     except Exception as e:                                            # noqa: BLE001
@@ -3254,10 +3296,13 @@ def plot_pca_loadings(mat_imp: pd.DataFrame, meta: pd.DataFrame, design: pd.Data
         c = contrast_names[0]
         a_cond, b_cond = c.split("_vs_")
         _, _, _, up, down = volcano_status(df_results, c, params)
-        res_names = df_results["name"].astype(str).values
-        status = dict(zip(res_names, np.where(up, f"Higher in {a_cond}",
-                                              np.where(down, f"Higher in {b_cond}", ""))))
-        group = np.array([status.get(n, "") for n in names], dtype=object)
+        lab = np.where(up, f"Higher in {a_cond}", np.where(down, f"Higher in {b_cond}", ""))
+        if len(df_results) == len(names):            # mêmes lignes, même ordre (meta_filt)
+            group = np.asarray(lab, dtype=object)
+        else:
+            res_names = df_results["name"].astype(str).values
+            status = dict(zip(res_names, lab))
+            group = np.array([status.get(n, "") for n in names], dtype=object)
         palette = {f"Higher in {a_cond}": "#E74C3C", f"Higher in {b_cond}": "#3498DB"}
         two_cols = {a_cond: "#E74C3C", b_cond: "#3498DB"}     # mêmes couleurs en A et B
         grey_label = "No change (volcano rule)"
@@ -3266,8 +3311,11 @@ def plot_pca_loadings(mat_imp: pd.DataFrame, meta: pd.DataFrame, design: pd.Data
     else:
         # protéines significatives à l'ANOVA, colorées par la condition où leur
         # abondance moyenne est maximale (mêmes couleurs que le score plot A)
-        cm = dict(cluster_mapping or [])
-        sig = np.array([n in cm for n in names])
+        if cluster_ids is not None and len(cluster_ids) == len(names):
+            sig = pd.Series(cluster_ids).fillna("").astype(str).to_numpy() != ""
+        else:
+            cm = dict(cluster_mapping or [])
+            sig = np.array([n in cm for n in names])
         conds_u = list(dict.fromkeys(design["condition"].values))
         X = mat_imp.values
         means = np.column_stack([np.nanmean(X[:, design["condition"].values == c], axis=1)
@@ -3289,7 +3337,9 @@ def plot_pca_loadings(mat_imp: pd.DataFrame, meta: pd.DataFrame, design: pd.Data
                              **{f"PC{k + 1}_loading": L[:, k] for k in range(min(3, L.shape[1]))},
                              "group": np.where(group == "", grey_label, group),
                              "driver": drv_tag})
-    if cluster_mapping:
+    if cluster_ids is not None and len(cluster_ids) == len(names):
+        loadings["ANOVA_cluster"] = pd.Series(cluster_ids).fillna("").astype(str).values
+    elif cluster_mapping:
         loadings["ANOVA_cluster"] = pd.Series(names).map(dict(cluster_mapping)).fillna("").values
     loadings["PC1_PC2_norm"] = np.hypot(L[:, 0], L[:, 1])
 
@@ -3983,7 +4033,12 @@ def plot_upset(df_results: pd.DataFrame, contrast_names: list,
             continue
         mask_sig = ((np.abs(df_results[diff_col].values) >= lfc) &
                     (df_results[pval_col].values < thresh))
-        prots = df_results.loc[mask_sig, "name"].dropna().unique().tolist()
+        # Clé = Protein.Group (unique), écrite sous l'en-tête « Protein.Group » de
+        # l'onglet : 'name' (1re accession) fusionnait les groupes emboîtés de même
+        # tête et ne retrouvait pas Genes/description dans le dashboard pour les
+        # groupes à plusieurs accessions.
+        key = "Protein.Group" if "Protein.Group" in df_results.columns else "name"
+        prots = df_results.loc[mask_sig, key].dropna().astype(str).unique().tolist()
         if prots:
             upset_dict[cname] = set(prots)
 
@@ -4761,6 +4816,20 @@ def build_methods_sheet(ws, params: dict, tsv: pd.DataFrame,
     ws.column_dimensions["C"].width = 70
 
 
+def zscore_row_ids(df_anova: "pd.DataFrame | None", sig_names, n: int) -> np.ndarray:
+    """Protein.Group de chaque ligne de mat_zscore (onglet Zscore_Heatmap).
+
+    Les lignes significatives de df_anova (trié par p-value) sont, dans le même
+    ordre, les lignes de mat_zscore (run_anova_heatmaps). Repli sur sig_names
+    ('name') si df_anova ne permet pas de les retrouver."""
+    if df_anova is not None and {"Protein.Group", "significant"} <= set(df_anova.columns):
+        pg = df_anova.loc[df_anova["significant"].astype(bool),
+                          "Protein.Group"].astype(str).to_numpy()
+        if len(pg) == n:
+            return pg
+    return np.asarray(sig_names)[:n]
+
+
 def export_excel(tsv: pd.DataFrame, df_results: pd.DataFrame,
                  df_anova: pd.DataFrame, df_intersections: pd.DataFrame,
                  mat_zscore: np.ndarray, meta: pd.DataFrame,
@@ -5004,7 +5073,11 @@ def export_excel(tsv: pd.DataFrame, df_results: pd.DataFrame,
     if mat_zscore is not None and len(sig_names) > 0:
         df_z = pd.DataFrame(mat_zscore,
                             columns=design["label"].values)
-        df_z.insert(0, "Protein.Group", sig_names[:len(df_z)])
+        # Vrai Protein.Group (le dashboard le joint à l'ANOVA sur cette colonne) :
+        # 'name' faisait disparaître de la heatmap du dashboard toute protéine à
+        # plusieurs accessions. Lignes de df_anova significatives = lignes de
+        # mat_zscore, même ordre (tri par p-value, cf. run_anova_heatmaps).
+        df_z.insert(0, "Protein.Group", zscore_row_ids(df_anova, sig_names, len(df_z)))
         write_df(ws, df_z, fill=zscore_fill)
         # heatmap après les colonnes de données
         z_col = df_z.shape[1] + 2
@@ -6775,7 +6848,8 @@ def run_pipeline_core(tsv: pd.DataFrame, design: pd.DataFrame, out_dir: str,
         pep_count = build_peptide_count_table(
             pr_path, meta_filt["name"].tolist(), count_level="peptide",
             sample_labels=design_filt["label"].astype(str).tolist(),
-            pg_path=params.get("tsv_path"))
+            pg_path=params.get("tsv_path"),
+            protein_groups=meta_filt["Protein.Group"].astype(str).tolist())
         if pep_count is None:
             print("  -> DEqMS disabled (counting unavailable).")
 
@@ -6868,9 +6942,14 @@ def run_pipeline_core(tsv: pd.DataFrame, design: pd.DataFrame, out_dir: str,
 
     # --- 10bis. PCA : score plot + loading plot (après l'ANOVA : couleurs = clusters) ---
     print("\n[STEP] PCA loading plot...")
+    _cl_ids = None
+    if {"Protein.Group", "Cluster_ID"} <= set(df_anova.columns):
+        _cl_by_pg = dict(zip(df_anova["Protein.Group"].astype(str),
+                             df_anova["Cluster_ID"].fillna("").astype(str)))
+        _cl_ids = meta_filt["Protein.Group"].astype(str).map(_cl_by_pg).fillna("").to_numpy()
     pca_load_file, pca_loadings, pca_scores = plot_pca_loadings(
         mat_imp, meta_filt, design_filt, df_results, contrast_names,
-        cluster_mapping, params, out_dir)
+        cluster_mapping, params, out_dir, cluster_ids=_cl_ids)
     if pca_load_file:
         print("  [OK] Score + loading plot saved (sheets PCA_UMAP, PCA_Loadings, PCA_Scores)")
 

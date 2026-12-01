@@ -11,6 +11,7 @@
 # ==============================================================================
 
 import os
+import re
 import sys
 import json
 import argparse
@@ -35,6 +36,9 @@ _DEFAULTS = {
     # porte sur la p.adj, la ligne est placée à la p brute équivalente) | "padj" =
     # -log10 de la statistique du seuil (comportement antérieur)
     "volcano_y_axis":      "pvalue",
+    # Étiquettes des volcanos : "name" = identifiant (1re accession du Protein.Group,
+    # défaut) | "gene" = 1er symbole de Genes (identifiant si Genes est vide)
+    "volcano_label":       "name",
     # Loading plot de la PCA : nombre de protéines motrices annotées, réparties entre
     # PC1+, PC1-, PC2+, PC2- (0 = aucune annotation)
     "pca_n_drivers":       20,
@@ -309,6 +313,9 @@ def _validate(params: dict) -> list[str]:
     if str(params.get("volcano_y_axis", "pvalue")).lower() not in ("pvalue", "padj"):
         errors.append(f"  volcano_y_axis doit être 'pvalue' ou 'padj' "
                       f"(valeur : {params.get('volcano_y_axis')!r})")
+    if str(params.get("volcano_label", "name")).lower() not in ("name", "gene"):
+        errors.append(f"  volcano_label doit être 'name' ou 'gene' "
+                      f"(valeur : {params.get('volcano_label')!r})")
     try:
         if int(params.get("pca_n_drivers", 20)) < 0:
             raise ValueError
@@ -399,6 +406,44 @@ def _validate(params: dict) -> list[str]:
 
 # ── Chargement depuis fichier ───────────────────────────────────────────────────
 
+_KEY_READ_RE = re.compile(
+    r"""(?:params|cfg|config|go_params|options|opts)\s*(?:\.get\(|\.setdefault\(|\[)\s*["']([A-Za-z_][A-Za-z0-9_]*)["']""")
+
+
+def known_config_keys() -> set:
+    """Clés que Deimos sait lire : _DEFAULTS + toute clé lue par
+    params.get("k") / params["k"] dans les modules à côté de config.py. Calculé
+    depuis le code, pour qu'une clé ajoutée au pipeline soit reconnue sans liste
+    à tenir à jour."""
+    keys = set(_DEFAULTS)
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        for fn in os.listdir(here):
+            if fn.endswith(".py"):
+                with open(os.path.join(here, fn), encoding="utf-8", errors="replace") as fh:
+                    keys.update(_KEY_READ_RE.findall(fh.read()))
+    except OSError:
+        pass
+    return keys
+
+
+def warn_unknown_keys(raw: dict, path: str = "") -> list:
+    """Signale les clés du fichier de config que Deimos ne lit pas (faute de
+    frappe, clé d'une autre version) : elles étaient ignorées sans un mot. N'arrête
+    pas le run. Retourne la liste des clés inconnues."""
+    import difflib
+    known = known_config_keys()
+    unknown = sorted(k for k in raw if isinstance(k, str) and not k.startswith("_")
+                     and k not in known)
+    if unknown:
+        where = f" ({os.path.basename(str(path))})" if path else ""
+        print(f"  [WARN] Clé(s) de configuration inconnue(s){where}, ignorée(s) :")
+        for k in unknown:
+            near = difflib.get_close_matches(k, sorted(known), n=1, cutoff=0.75)
+            print(f"         - {k}" + (f"  -> vouliez-vous dire '{near[0]}' ?" if near else ""))
+    return unknown
+
+
 def load_config(path: str) -> dict:
     """
     Charge un fichier YAML ou JSON de configuration.
@@ -413,6 +458,8 @@ def load_config(path: str) -> dict:
 
     if not isinstance(raw, dict):
         raise ValueError(f"Le fichier de config doit être un dictionnaire (trouvé : {type(raw).__name__})")
+
+    warn_unknown_keys(raw, path)
 
     # Fusion avec les defaults (les clés du fichier ont priorité)
     params = {**_DEFAULTS, **raw}
@@ -899,6 +946,7 @@ volcano_use_padj:    false        # true = FDR (p.adj), false = p-value brute
 volcano_p_thresh:    0.05
 volcano_ratio_min:   1.5          # ratio linéaire (ex: 1.5 = 50% de changement)
 volcano_y_axis:      pvalue       # axe Y : pvalue (p brute, défaut) | padj (statistique du seuil)
+volcano_label:       name         # étiquettes : name (identifiant, défaut) | gene (colonne Genes)
 pca_n_drivers:       20           # protéines motrices annotées sur le loading plot (PC1±, PC2±)
 
 anova_use_padj:      false

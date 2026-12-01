@@ -12,6 +12,17 @@ and dashboard improvements accumulated since the previous public version.
 
 ### Added
 
+- **`volcano_label`: gene symbols on the volcanos.** `name` (default, unchanged) labels the
+  significant proteins with their identifier; `gene` with the first symbol of `Genes`
+  (identifier when empty). The key was already written in project configurations but read
+  nowhere, so the volcanos always showed accessions.
+- **Unknown configuration keys are reported.** `load_config` merged the file over the
+  defaults and ignored any other key without a word, so a typo (`anova_pthresh`) silently
+  fell back to the default. Keys Deimos does not read are now listed at load time, with the
+  closest known key (`-> vouliez-vous dire 'anova_p_thresh' ?`). The known keys are derived
+  from the code (`_DEFAULTS` plus every `params.get("…")` of the modules), so a key added to
+  the pipeline needs no list update. Warning only: the run goes on.
+
 - **Plasma / serum sample quality** (new module `plasma_qc.py`; `plasma_qc: true` or
   `--plasma-qc`; default `__auto__`: after loading, if the samples look like plasma or serum —
   albumin first, ≥ 8 classic plasma proteins in the top 20 — the question is asked in an
@@ -90,13 +101,33 @@ and dashboard improvements accumulated since the previous public version.
   name: `ValueError: Shape of passed values is (265, 12), indices imply (241, 12)` in
   `_draw_heatmap_pch` (human UniProt proteome with TrEMBL, 469 shared accessions).
   Duplicated row labels are suffixed for PyComplexHeatmap, which requires a unique index.
+- **Dashboard: differential table inflated with nested protein groups.**
+  `dashboard_integration.py` joined the per-sample intensities of raw_data to
+  Differential_Expression on `name` (head accession): an n x n join for a shared head. On a
+  real run (Tolc, human UniProt with TrEMBL) the dashboard showed 9 301 proteins instead of
+  7 439 and 495 DEP instead of 422, and siblings exchanged intensities (PCA, scatter, violin,
+  CV). Joined on Protein.Group now (`validate="many_to_one"`).
+- **Dashboard heatmap dropped every multi-accession protein group.** The Zscore_Heatmap
+  sheet wrote `name` under its `Protein.Group` header; the dashboard joins it to the
+  Protein.Group of the ANOVA, so any group with more than one accession vanished from the
+  heatmap tab (MPK3 FAPS: 6 599 rows for 7 585 significant proteins). The sheet now carries
+  the real Protein.Group (`zscore_row_ids`) and the heatmap rows are labelled with Genes.
+- **UpSet: same column mix-up.** `plot_upset` built its sets on `name` and wrote it as
+  `Protein.Group`: nested groups were merged (Tolc: 409 rows for 422 DEP) and the dashboard
+  found no gene / description for multi-accession groups (MPK3: 769 of 6 030 rows). Sets are
+  built on Protein.Group.
+- **DEqMS peptide count of nested groups.** `build_peptide_count_table` grouped the
+  pr_matrix by head accession, so `P1` and `P1;P9` both received the count of the union of
+  their precursors (over-estimated, prior variance too low). Counted per Protein.Group
+  (`protein_groups=`) and aligned on Protein.Group in the model; the old call is unchanged.
+- **PCA_Loadings: cluster and colour copied onto a nested sibling.** `ANOVA_cluster` and the
+  "significant" colour were looked up by `name`; they now come from the ANOVA row of each
+  protein (`cluster_ids`, by Protein.Group).
 - **WGCNA with nested protein groups.** `datExpr` was indexed by `name`; with a duplicated
   name `datExpr[p]` returned two columns and the hub scores failed (`pearsonr`: "x and y
   must be broadcastable"). Proteins are now keyed by `unique_protein_ids` (first accession
   when unique, the full `Protein.Group` otherwise), also used to join Genes/description to
-  the hub scores. In the dashboard module-trait view, the few proteins keyed by their full
-  Protein.Group no longer match the `name` of the differential table — previously they
-  matched twice.
+  the hub scores; the dashboard module-trait view joins on the same key.
 
 - **STRING backend with a UniParc (or any gene-name-free) FASTA**: an empty `Genes` column was
   read as the text `nan`, which looks like a bacterial gene symbol; the STRING organism probe

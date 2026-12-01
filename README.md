@@ -490,6 +490,7 @@ volcano_use_padj:     true        # volcano rule on p.adj (true) or raw p (false
 volcano_p_thresh:     0.05
 volcano_ratio_min:    2.0
 volcano_y_axis:       pvalue      # Y axis: raw p (default) | padj
+volcano_label:        name        # volcano labels: name (identifier) | gene (Genes column)
 pca_n_drivers:        20          # proteins labelled on the loading plot (PC1±, PC2±)
 
 primary_statistic:    dpc         # dpc (no imputation, precursors) | imputation

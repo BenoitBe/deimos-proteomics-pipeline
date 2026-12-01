@@ -32,6 +32,7 @@ volcano_ratio_min:   1.5
 # with volcano_use_padj: true the dashed line sits at the raw p-value equivalent
 # to the p.adj threshold of each contrast) | padj = -log10 of the threshold statistic
 volcano_y_axis:      pvalue
+volcano_label:       name         # volcano labels: name (identifier, default) | gene (Genes column)
 
 # PCA loading plot: number of driving proteins labelled (most extreme loadings, split
 # between PC1+, PC1-, PC2+ and PC2-); 0 = no labels
