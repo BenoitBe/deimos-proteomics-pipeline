@@ -72,6 +72,32 @@ and dashboard improvements accumulated since the previous public version.
 
 ### Fixed
 
+- **ANOVA heatmap: rows did not match their protein names (all previous runs).**
+  `run_anova_heatmaps` picked the significant rows with `meta["name"].isin(sig_names)`.
+  The rows came back in file order while `sig_names` is sorted by p-value, so every label
+  pointed to another protein: heatmap row names (shown up to 80 proteins), `Cluster_ID`
+  in ANOVA_Results / ANOVA_Clusters, the Zscore_Heatmap sheet, the cluster GO
+  (Cluster_Enrich_*) and `ANOVA_cluster` in PCA_Loadings. On a real run (MPK3 FAPS,
+  7 585 significant proteins) 2/7 585 Zscore_Heatmap rows carried the z-score of the
+  protein they named, and cluster membership was at chance level (38 % overlap, 39 %
+  expected); the cluster GO found nothing. Not affected: ANOVA p-values, the
+  `significant` column, the heatmap image itself (values, dendrograms), cluster profiles,
+  volcanos, contrasts, GO per contrast, GSEA. Rows are now selected by position and
+  `Cluster_ID` is assigned by position. Re-run any project whose clusters were used.
+- **ANOVA heatmap crash with nested DIA-NN protein groups.** `name` is the first accession
+  of `Protein.Group`; when DIA-NN reports nested groups with the same leading accession
+  (`P35579;P35580` and `P35579;P35580;P35749`), `isin` returned every group of a significant
+  name: `ValueError: Shape of passed values is (265, 12), indices imply (241, 12)` in
+  `_draw_heatmap_pch` (human UniProt proteome with TrEMBL, 469 shared accessions).
+  Duplicated row labels are suffixed for PyComplexHeatmap, which requires a unique index.
+- **WGCNA with nested protein groups.** `datExpr` was indexed by `name`; with a duplicated
+  name `datExpr[p]` returned two columns and the hub scores failed (`pearsonr`: "x and y
+  must be broadcastable"). Proteins are now keyed by `unique_protein_ids` (first accession
+  when unique, the full `Protein.Group` otherwise), also used to join Genes/description to
+  the hub scores. In the dashboard module-trait view, the few proteins keyed by their full
+  Protein.Group no longer match the `name` of the differential table — previously they
+  matched twice.
+
 - **STRING backend with a UniParc (or any gene-name-free) FASTA**: an empty `Genes` column was
   read as the text `nan`, which looks like a bacterial gene symbol; the STRING organism probe
   then found 0/1 gene and switched the GO off instead of using the orthology mode towards

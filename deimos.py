@@ -3549,6 +3549,15 @@ def run_anova_heatmaps(mat_imp: pd.DataFrame, meta: pd.DataFrame,
     p_adj  = _bh_correction(p_vals)
 
     df_anova = meta.copy().reset_index(drop=True)
+    # Ligne de `expr` portée par chaque protéine, conservée à travers le tri par
+    # p-value : la sélection se fait par POSITION, pas par 'name'. 'name' (1re
+    # accession du Protein.Group) n'est pas unique quand DIA-NN rend des groupes
+    # emboîtés (P35579;P35580 et P35579;P35580;P35749) : isin(sig_names) ramenait
+    # alors les deux lignes (crash "Shape of passed values is (265, 12), indices
+    # imply (241, 12)", projet Tolc 2026-12-01). Et les lignes de mat_z sortaient
+    # dans l'ordre du fichier alors que sig_names est trié par p-value : noms de
+    # la heatmap, Cluster_ID, Zscore_Heatmap et GO des clusters désalignés.
+    df_anova["_row"]      = np.arange(len(df_anova))
     df_anova["F.stat"]    = f_stat
     df_anova["p.value"]   = p_vals
     df_anova["p.adj"]     = p_adj
@@ -3558,7 +3567,10 @@ def run_anova_heatmaps(mat_imp: pd.DataFrame, meta: pd.DataFrame,
     df_anova["significant"] = df_anova[p_key_col] < params["anova_p_thresh"]
     df_anova = df_anova.sort_values("p.value").reset_index(drop=True)
 
-    sig_names = df_anova.loc[df_anova["significant"], "name"].values
+    sig_mask  = df_anova["significant"].to_numpy(dtype=bool)
+    sig_names = df_anova.loc[sig_mask, "name"].values
+    sig_rows  = df_anova.loc[sig_mask, "_row"].to_numpy(dtype=int)   # même ordre que sig_names
+    df_anova  = df_anova.drop(columns="_row")
     print(f"  -> ANOVA: {len(sig_names)} significant proteins "
           f"({'p.adj' if params['anova_use_padj'] else 'p.value'} < {params['anova_p_thresh']})")
 
@@ -3567,8 +3579,7 @@ def run_anova_heatmaps(mat_imp: pd.DataFrame, meta: pd.DataFrame,
     mat_zscore = None
 
     if len(sig_names) > 0:
-        sig_idx = meta.index[meta["name"].isin(sig_names)].tolist()
-        mat_sig = expr[sig_idx, :]
+        mat_sig = expr[sig_rows, :]          # ligne i de mat_z = sig_names[i]
         mat_z   = (mat_sig - mat_sig.mean(axis=1, keepdims=True)) / np.maximum(
                    mat_sig.std(axis=1, keepdims=True), 1e-8)
         mat_zscore = mat_z
@@ -3613,8 +3624,9 @@ def run_anova_heatmaps(mat_imp: pd.DataFrame, meta: pd.DataFrame,
             prots_c = sig_names[row_labels == ci]
             cluster_mapping.extend([(p, f"Cluster_{ci+1}") for p in prots_c])
 
-        df_anova["Cluster_ID"] = df_anova["name"].map(
-            dict(cluster_mapping)).fillna("")
+        # Par position (un 'name' en double ne doit pas hériter du cluster de l'autre)
+        df_anova["Cluster_ID"] = ""
+        df_anova.loc[sig_mask, "Cluster_ID"] = [f"Cluster_{ci + 1}" for ci in row_labels]
 
         # --- Violin / Boxplot par cluster ---
         hm_violin = _plot_cluster_violin(
@@ -3757,7 +3769,16 @@ def _draw_heatmap_pch(mat_z, row_names, sample_labels, conditions, cmap_cond,
                                                  if row_split_labels is not None else None))
 
     n_prot, n_samp = mat_z.shape
-    df = pd.DataFrame(mat_z, index=list(row_names), columns=list(sample_labels))
+    # PyComplexHeatmap exige un index unique : un 'name' en double (groupes DIA-NN
+    # emboîtés de même 1re accession) est suffixé à l'affichage (« P35579 (2) »).
+    row_names = list(row_names)
+    if len(set(row_names)) < len(row_names):
+        _seen = {}
+        for _i, _n in enumerate(row_names):
+            _seen[_n] = _seen.get(_n, 0) + 1
+            if _seen[_n] > 1:
+                row_names[_i] = f"{_n} ({_seen[_n]})"
+    df = pd.DataFrame(mat_z, index=row_names, columns=list(sample_labels))
 
     # Annotation des conditions (barre colorée en haut)
     cond_series = pd.Series(list(conditions), index=list(sample_labels))
@@ -5502,6 +5523,26 @@ def wgcna_module_summary(df_final: pd.DataFrame, df_cor: pd.DataFrame,
     return df_summary, f_sizes
 
 
+def unique_protein_ids(meta: pd.DataFrame, n: "int | None" = None) -> list:
+    """Un identifiant unique par ligne de meta (n premières lignes).
+
+    'name' (1re accession du Protein.Group) n'est pas unique quand DIA-NN rend des
+    groupes emboîtés de même tête (P35579;P35580 et P35579;P35580;P35749). Une
+    accession unique est gardée telle quelle ; une accession partagée est remplacée
+    par le Protein.Group complet de la ligne (unique dans un pg_matrix DIA-NN) ;
+    suffixe _2, _3... en dernier recours."""
+    n = len(meta) if n is None else n
+    name = meta["name"].astype(str).to_numpy()[:n]
+    pg = (meta["Protein.Group"].astype(str).to_numpy()[:n]
+          if "Protein.Group" in meta.columns else name)
+    shared = pd.Series(name).duplicated(keep=False).to_numpy()
+    s = pd.Series(np.where(shared, pg, name).astype(object))
+    dup = s.duplicated(keep=False)
+    if dup.any():
+        s[dup] = s[dup] + "_" + (s[dup].groupby(s[dup]).cumcount() + 1).astype(str)
+    return s.tolist()
+
+
 def run_wgcna(mat_imp: pd.DataFrame, meta: pd.DataFrame,
               design: pd.DataFrame, out_dir: str) -> dict:
     """
@@ -5517,8 +5558,15 @@ def run_wgcna(mat_imp: pd.DataFrame, meta: pd.DataFrame,
 
     # Orientation WGCNA : samples en lignes, protéines en colonnes
     datExpr = mat_imp.T.copy()
-    datExpr.columns = meta["name"].values[:datExpr.shape[1]]
+    # Identifiants UNIQUES : avec des colonnes en double, datExpr[p] rend deux
+    # colonnes (kME faux ou ValueError dans pearsonr) et le filtre de variance
+    # garde les deux copies. La même clé sert à la jointure Genes/description
+    # des hub scores (meta local, l'appelant n'est pas modifié).
+    ids = unique_protein_ids(meta, datExpr.shape[1])
+    datExpr.columns = ids
     datExpr.index   = design["label"].values
+    meta = meta.iloc[:len(ids)].copy()
+    meta["name"] = ids
 
     # Nettoyage : exclure colonnes avec > 50% NaN
     col_ok  = datExpr.isna().mean(axis=0) < 0.5
