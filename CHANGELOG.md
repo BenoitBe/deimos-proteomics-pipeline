@@ -5,6 +5,35 @@ Repository: https://github.com/BenoitBe/deimos-proteomics-pipeline
 
 ---
 
+### Added
+
+- **A numeric box beside each volcano slider**, so a threshold can be typed exactly instead
+  of dragged. This is not a convenience: the sliders *could not reach* the values people
+  actually use. `|LFC|` is capped at 2 and steps by 0.05, so 0.585 — the log2 of the
+  pipeline's own default ratio of 1.5 — was unreachable; the p threshold stops at 0.001, so
+  no stricter FDR could be set at all.
+  - `|LFC|` and **ratio** are two boxes for one threshold, bound through `ratio = 2^LFC`.
+    Configurations are written in ratio (`volcano_ratio_min: 1.5`) and the axis is in log2;
+    both are now typeable and stay in step.
+  - The **boxes are the source of truth**, not the sliders. When a typed value leaves the
+    slider's range the slider rests at its end and the box turns amber, so its position
+    never lies about the filter in force.
+  - Guards: a p threshold of 0 would exclude everything, so it falls back to 1e-300; the
+    robustness cap is read from the element, because robustness is a **count out of
+    `n_iter_robustness`**, not a percentage — a hard-coded 100 let one type an unreachable
+    threshold that emptied the volcano with no explanation.
+
+### Fixed
+
+- **The render-time overrides in `build_dashboardv7.py` fought the template.** `setRange`
+  wrote `textContent` to what are now `<input>` elements, where it has no visible effect and
+  the field silently kept its old value; and the block reattached its own `fcSlider.oninput`,
+  which cancelled the template's handler, so moving the slider no longer updated the box.
+  `setRange` now writes `.value` on an input, and the handler is no longer replaced. Same
+  family as the caption override fixed on 25/11; tests pin both.
+- **`initParamsFromAbout` looked up `pVal`, an id that does not exist** (the element is
+  `pThreshVal`), so the displayed p threshold stayed at 0.05 whatever the run had used.
+
 ## [Unreleased] — Major update
 
 This release bundles new statistical capabilities, several correctness fixes,

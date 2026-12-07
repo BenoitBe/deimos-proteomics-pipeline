@@ -156,3 +156,89 @@ def test_la_legende_ne_peut_plus_diverger():
                "search, counts, DEP table and exports cover every protein")
     assert legende in TEMPLATE
     assert legende in (ROOT / "build_dashboardv7.py").read_text(encoding="utf-8")
+
+
+# ── Saisie numérique des seuils (07/12/2026) ────────────────────────────────
+# Les curseurs seuls ne permettaient pas de viser une valeur précise : |LFC| est
+# plafonné à 2 et avance par pas de 0,05, donc 0,585 — le ratio 1,5 du pipeline —
+# était inatteignable ; le seuil p ne descend pas sous 0,001.
+
+BUILDER = (ROOT / "build_dashboardv7.py").read_text(encoding="utf-8")
+
+
+def test_les_trois_seuils_ont_un_champ_de_saisie():
+    for ident in ("fcVal", "pThreshVal", "robVal", "fcRatio"):
+        assert f'id="{ident}"' in TEMPLATE, ident
+        bloc = TEMPLATE[TEMPLATE.index(f'id="{ident}"') - 120:
+                        TEMPLATE.index(f'id="{ident}"') + 40]
+        assert 'type="number"' in bloc, f"{ident} doit être un champ numérique"
+
+
+def test_le_filtre_lit_les_champs_et_non_les_curseurs():
+    """Le point dur : un curseur ne peut pas exprimer 0,585 ni 1e-5."""
+    bloc = TEMPLATE[TEMPLATE.index("function getVolcFilter("):]
+    bloc = bloc[:bloc.index("\nfunction ")]
+    assert "_numOr('fcVal'" in bloc
+    assert "_numOr('pThreshVal'" in bloc
+    assert "_numOr('robVal'" in bloc
+    assert "getElementById('fcSlider').value" not in bloc
+
+
+def test_lfc_et_ratio_sont_lies():
+    bloc = TEMPLATE[TEMPLATE.index("function _syncFcPair("):]
+    bloc = bloc[:bloc.index("\nfunction ")]
+    assert "Math.log(r)/Math.LN2" in bloc      # ratio -> log2
+    assert "Math.pow(2,l)" in bloc             # log2 -> ratio
+
+
+def test_une_valeur_hors_plage_est_signalee():
+    """Sinon la position du curseur mentirait sur le seuil appliqué."""
+    bloc = TEMPLATE[TEMPLATE.index("function _syncSlider("):]
+    bloc = bloc[:bloc.index("\nfunction ")]
+    assert "classList.toggle('oob'" in bloc
+    assert ".oob{" in TEMPLATE                 # le style existe
+
+
+def test_le_plafond_de_robustesse_vient_de_l_element():
+    """La robustesse est un compte sur n_iter_robustness, pas un pourcentage.
+    Un 100 figé laissait saisir un seuil inatteignable quand n_iter valait 10."""
+    bloc = TEMPLATE[TEMPLATE.index("document.getElementById('robVal').onchange"):]
+    bloc = bloc[:bloc.index("};") + 2]
+    assert "parseFloat(this.max)" in bloc
+    assert "v>100" not in bloc
+
+
+def test_le_rendu_ecrit_les_champs_et_non_leur_textContent():
+    """setRange visait des <span> ; sur un <input>, textContent n'a aucun effet
+    et le champ gardait silencieusement sa valeur d'origine."""
+    bloc = BUILDER[BUILDER.index("function setRange(id, val, labelId, digits)"):]
+    bloc = bloc[:bloc.index("function setRadio")]
+    assert "l.tagName === 'INPUT'" in bloc
+    assert "l.value =" in bloc
+
+
+def test_le_rendu_ne_remplace_plus_le_gestionnaire_du_curseur():
+    """Il réattachait un gestionnaire écrivant textContent, qui annulait celui
+    du gabarit : bouger le curseur ne mettait plus le champ à jour."""
+    assert "fcS.oninput = function()" not in BUILDER
+    assert "_syncFcPair('lfc')" in BUILDER
+
+
+def test_le_champ_de_robustesse_suit_n_iter_au_rendu():
+    assert "box.max = e.max" in BUILDER
+
+
+def test_le_seuil_p_ne_peut_pas_valoir_zero():
+    """Zéro exclurait tout ; le garde-fou ramène à 1e-300."""
+    bloc = TEMPLATE[TEMPLATE.index("document.getElementById('pThreshVal').onchange"):]
+    bloc = bloc[:bloc.index("};") + 2]
+    assert "1e-300" in bloc
+
+
+def test_la_synchronisation_depuis_la_config_vise_le_bon_element():
+    """Corrigé le 07/12/2026 : initParamsFromAbout cherchait 'pVal', qui
+    n'existe pas, donc l'affichage restait à 0,05 quel que soit le seuil."""
+    assert "getElementById('pVal')" not in TEMPLATE
+    bloc = TEMPLATE[TEMPLATE.index("function initParamsFromAbout("):]
+    bloc = bloc[:bloc.index("// ANOVA")]
+    assert "getElementById('pThreshVal')" in bloc

@@ -81,6 +81,14 @@ input[type=range]{padding:0;height:4px;cursor:pointer;accent-color:var(--ac);}
 .ctrl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;}
 .clbl{font-size:11px;color:var(--tx2);}
 .sv{font-size:12px;font-weight:700;min-width:28px;color:var(--ac);}
+/* Saisie numérique à côté du curseur : les curseurs sont bornés et quantifiés
+   (|LFC| s'arrête à 2 par pas de 0,05, le seuil p ne descend pas sous 0,001),
+   donc ils ne peuvent pas exprimer 0,585 ni 1e-5. Ces champs le peuvent. */
+.svin{font-size:12px;font-weight:700;color:var(--ac);background:var(--bg3);
+  border:1px solid var(--bd2);border-radius:5px;padding:2px 4px;text-align:right;}
+.svin:focus{outline:none;border-color:var(--ac);}
+.svin.oob{border-color:#d29922;}   /* hors de la plage du curseur */
+.eqlbl{font-size:10px;color:var(--tx3);}
 .go-wrap{overflow-y:auto;max-height:240px;}
 .go-bar{display:flex;align-items:center;gap:7px;padding:4px 0;border-bottom:1px solid var(--bd);}
 .go-bar .gn{flex:1;font-size:10px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
@@ -180,7 +188,13 @@ input[type=range]{padding:0;height:4px;cursor:pointer;accent-color:var(--ac);}
     <div class="ctrl">
       <span class="clbl">|LFC| ≥</span>
       <input type="range" id="fcSlider" min="0" max="2" step="0.05" value="0.26" style="width:80px;">
-      <span class="sv" id="fcVal">0.26</span>
+      <input type="number" class="sv svin" id="fcVal" value="0.26" min="0" step="0.01"
+             style="width:62px;"
+             title="Seuil exact en log2. Le curseur s'arrête à 2 et avance par pas de 0,05 ; ce champ accepte n'importe quelle valeur.">
+      <span class="eqlbl">= ratio</span>
+      <input type="number" class="sv svin" id="fcRatio" value="1.20" min="1" step="0.1"
+             style="width:58px;"
+             title="Le même seuil en ratio linéaire. Les deux champs sont liés : ratio 1,5 donne |LFC| 0,585, ratio 2 donne 1,0.">
       <div class="radio-grp" title="Significance threshold">
         <input type="radio" name="ptype" id="use_pval" value="p" checked>
         <label for="use_pval">p.val</label>
@@ -189,10 +203,14 @@ input[type=range]{padding:0;height:4px;cursor:pointer;accent-color:var(--ac);}
       </div>
       <span class="clbl">threshold ≤</span>
       <input type="range" id="pThresh" min="0.001" max="0.1" step="0.001" value="0.05" style="width:80px;">
-      <span class="sv" id="pThreshVal">0.05</span>
+      <input type="number" class="sv svin" id="pThreshVal" value="0.05" min="0" max="1" step="any"
+             style="width:74px;"
+             title="Seuil exact. Le curseur ne descend pas sous 0,001 ; ce champ accepte 1e-5, 0.0001, etc.">
       <span class="clbl">Robustness ≥</span>
       <input type="range" id="robSlider" min="0" max="100" step="5" value="0" style="width:70px;">
-      <span class="sv" id="robVal">0</span>
+      <input type="number" class="sv svin" id="robVal" value="0" min="0" max="100" step="1"
+             style="width:52px;"
+             title="Seuil exact de robustesse, en pour cent. Le curseur avance par pas de 5.">
       <input type="text" id="volcSearch" placeholder="Search gene — Enter to pin" style="width:190px;"
              title="Tape pour prévisualiser en jaune. Entrée épingle la sélection et vide le champ pour la recherche suivante.">
       <span id="volcPinCount" style="font-size:10px;color:var(--tx3);min-width:58px;"></span>
@@ -732,11 +750,58 @@ function volcUpdatePinUI(){
   if(btn) btn.style.display = n ? '' : 'none';
 }
 
+/* ── Saisie numérique des seuils ────────────────────────────────────────────
+   Ajoutée le 07/12/2026. Les curseurs seuls ne permettaient pas de viser une
+   valeur précise : |LFC| est plafonné à 2 et avance par pas de 0,05, donc
+   0,585 — soit un ratio de 1,5, le défaut du pipeline — était inatteignable ;
+   le seuil p ne descend pas sous 0,001, donc aucun FDR plus strict.
+
+   Le champ fait foi et le curseur le suit ; quand la valeur sort de la plage
+   du curseur, celui-ci se pose à sa borne et le champ passe en bordure ambre
+   pour que sa position ne mente pas.                                        */
+function _numOr(inputId, sliderId, fallback){
+  const el=document.getElementById(inputId);
+  const v=el?parseFloat(el.value):NaN;
+  if(isFinite(v)) return v;
+  const sl=document.getElementById(sliderId);        /* champ vidé, ou frappe en cours */
+  const sv=sl?parseFloat(sl.value):NaN;
+  return isFinite(sv)?sv:fallback;
+}
+
+function _syncSlider(sliderId, inputId){
+  /* Aligne le curseur sur le champ, et signale un dépassement de plage. */
+  const sl=document.getElementById(sliderId), el=document.getElementById(inputId);
+  if(!sl||!el) return;
+  const v=parseFloat(el.value);
+  if(!isFinite(v)){ el.classList.remove('oob'); return; }
+  const lo=parseFloat(sl.min), hi=parseFloat(sl.max);
+  sl.value=Math.min(Math.max(v,lo),hi);
+  el.classList.toggle('oob', v<lo||v>hi);
+}
+
+function _syncFcPair(from){
+  /* |LFC| et ratio désignent le même seuil : ratio = 2^LFC. */
+  const lfcEl=document.getElementById('fcVal'), ratEl=document.getElementById('fcRatio');
+  if(!lfcEl||!ratEl) return;
+  if(from==='ratio'){
+    const r=parseFloat(ratEl.value);
+    if(isFinite(r)&&r>0) lfcEl.value=(Math.log(r)/Math.LN2).toFixed(3);
+  }else{
+    const l=parseFloat(lfcEl.value);
+    if(isFinite(l)) ratEl.value=Math.pow(2,l).toFixed(2);
+  }
+  _syncSlider('fcSlider','fcVal');
+}
+
 function getVolcFilter(){
-  const fc=parseFloat(document.getElementById('fcSlider').value);
+  /* Les CHAMPS font foi, pas les curseurs : ceux-ci sont bornés et quantifiés
+     (|LFC| plafonné à 2 par pas de 0,05, seuil p minoré à 0,001) et ne peuvent
+     donc pas exprimer 0,585 ni 1e-5. Repli sur le curseur si le champ est vide
+     ou en cours de frappe. */
+  const fc=_numOr('fcVal','fcSlider',0);
   const ptype=document.querySelector('input[name="ptype"]:checked').value;
-  const thresh=parseFloat(document.getElementById('pThresh').value);
-  const rob=parseInt(document.getElementById('robSlider').value);
+  const thresh=_numOr('pThreshVal','pThresh',0.05);
+  const rob=_numOr('robVal','robSlider',0);
   const search=(document.getElementById('volcSearch').value||'').toLowerCase().trim();
   return {fc,ptype,thresh,rob,search};
 }
@@ -1536,9 +1601,58 @@ function exportWGCNA(){
 }
 
 /* ── SLIDER WIRING ── */
-document.getElementById('fcSlider').oninput=function(){document.getElementById('fcVal').textContent=parseFloat(this.value).toFixed(2);drawVolcano();};
-document.getElementById('pThresh').oninput=function(){document.getElementById('pThreshVal').textContent=parseFloat(this.value).toFixed(3);drawVolcano();};
-document.getElementById('robSlider').oninput=function(){document.getElementById('robVal').textContent=this.value;drawVolcano();};
+document.getElementById('fcSlider').oninput=function(){
+  document.getElementById('fcVal').value=parseFloat(this.value).toFixed(2);
+  _syncFcPair('lfc'); drawVolcano();
+};
+document.getElementById('pThresh').oninput=function(){
+  document.getElementById('pThreshVal').value=parseFloat(this.value).toFixed(3);
+  document.getElementById('pThreshVal').classList.remove('oob'); drawVolcano();
+};
+document.getElementById('robSlider').oninput=function(){
+  document.getElementById('robVal').value=this.value;
+  document.getElementById('robVal').classList.remove('oob'); drawVolcano();
+};
+/* Les champs : on redessine à la frappe dès que la valeur est lisible, et on
+   normalise à la sortie du champ (une frappe comme « 0. » ou « 1e- » est
+   transitoire et ne doit pas réinitialiser le filtre). */
+document.getElementById('fcVal').oninput=function(){ _syncFcPair('lfc'); drawVolcano(); };
+document.getElementById('fcRatio').oninput=function(){ _syncFcPair('ratio'); drawVolcano(); };
+document.getElementById('fcVal').onchange=function(){
+  const v=parseFloat(this.value);
+  if(!isFinite(v)||v<0) this.value='0';
+  _syncFcPair('lfc'); drawVolcano();
+};
+document.getElementById('fcRatio').onchange=function(){
+  const v=parseFloat(this.value);
+  if(!isFinite(v)||v<1) this.value='1';   /* un ratio < 1 n'a pas de sens pour |LFC| */
+  _syncFcPair('ratio'); drawVolcano();
+};
+document.getElementById('pThreshVal').oninput=function(){
+  _syncSlider('pThresh','pThreshVal'); drawVolcano();
+};
+document.getElementById('pThreshVal').onchange=function(){
+  let v=parseFloat(this.value);
+  if(!isFinite(v)||v<=0) v=1e-300;        /* 0 exclurait tout : garde-fou */
+  if(v>1) v=1;
+  this.value=v;
+  _syncSlider('pThresh','pThreshVal'); drawVolcano();
+};
+document.getElementById('robVal').oninput=function(){
+  _syncSlider('robSlider','robVal'); drawVolcano();
+};
+document.getElementById('robVal').onchange=function(){
+  /* La borne vient de l'élément, pas d'un 100 en dur : la robustesse est un
+     COMPTE sur n_iter_robustness, que le rendu fixe sur ce champ. Un 100 figé
+     laissait saisir un seuil inatteignable quand n_iter valait 10, et le
+     volcan se vidait sans explication. */
+  const hi=parseFloat(this.max);
+  let v=parseFloat(this.value);
+  if(!isFinite(v)||v<0) v=0;
+  if(isFinite(hi)&&v>hi) v=hi;
+  this.value=Math.round(v);
+  _syncSlider('robSlider','robVal'); drawVolcano();
+};
 document.getElementById('volcSearch').oninput=function(){drawVolcano();};
 document.getElementById('volcSearch').onkeydown=function(e){
   if(e.key==='Enter'){e.preventDefault();volcPinCurrent();}
@@ -1615,12 +1729,17 @@ function initParamsFromAbout(){
     if(!p)return;
     // Volcano : fold-change (log2), seuil p, type p.val/p.adj
     if(p.lfc_thresh!==undefined){
-      var fcS=document.getElementById('fcSlider');
-      if(fcS){fcS.value=p.lfc_thresh; var fcL=document.getElementById('fcVal'); if(fcL)fcL.textContent=(+p.lfc_thresh).toFixed(2);}
+      var fcL=document.getElementById('fcVal');
+      /* Le champ fait foi : le seuil du pipeline vaut typiquement 0,585
+         (ratio 1,5), que le curseur ne peut pas atteindre — il avance par pas
+         de 0,05. _syncFcPair aligne le curseur et le ratio. */
+      if(fcL){fcL.value=(+p.lfc_thresh).toFixed(3); if(typeof _syncFcPair==='function')_syncFcPair('lfc');}
     }
     if(p.volcano_p!==undefined){
-      var pT=document.getElementById('pThresh');
-      if(pT){pT.value=p.volcano_p; var pL=document.getElementById('pVal'); if(pL)pL.textContent=p.volcano_p;}
+      /* Corrigé le 07/12/2026 : cette ligne cherchait 'pVal', qui n'existe pas.
+         L'affichage restait donc à 0,05 quel que soit le seuil du run. */
+      var pL=document.getElementById('pThreshVal');
+      if(pL){pL.value=p.volcano_p; if(typeof _syncSlider==='function')_syncSlider('pThresh','pThreshVal');}
     }
     if(p.volcano_p_type==='p.adj'){
       var r=document.querySelector('input[name="ptype"][value="padj"]');
