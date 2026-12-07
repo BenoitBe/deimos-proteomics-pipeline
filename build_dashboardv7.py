@@ -6807,7 +6807,11 @@ AUDIT_FIX_JS = r"""<script>
   function setRange(id, val, labelId, digits){
     var e = document.getElementById(id); if(!e) return;
     e.step = 'any'; if(+e.max < val) e.max = val; e.value = val;
-    var l = document.getElementById(labelId); if(l) l.textContent = (+val).toFixed(digits);
+    var l = document.getElementById(labelId); if(!l) return;
+    // Depuis le 07/12/2026 ces repères sont des champs de saisie : y ecrire
+    // textContent n'a aucun effet visible et le champ garde sa valeur d'origine.
+    if(l.tagName === 'INPUT') l.value = (+val).toFixed(digits);
+    else l.textContent = (+val).toFixed(digits);
   }
   function setRadio(name, v){ var r = document.querySelector('input[name="' + name + '"][value="' + v + '"]'); if(r) r.checked = true; }
   setRange('fcSlider', RULE.lfc, 'fcVal', 3);
@@ -6816,14 +6820,25 @@ AUDIT_FIX_JS = r"""<script>
   setRange('protLFC', RULE.lfc, 'protLFCVal', 3);
   setRange('protPThresh', RULE.p, 'protPThreshVal', 3);
   setRadio('ptypeProt', RULE.ptype);
-  var fcS = document.getElementById('fcSlider');
-  if(fcS) fcS.oninput = function(){ document.getElementById('fcVal').textContent = (+this.value).toFixed(3); drawVolcano(); };
+  // Le gabarit installe desormais un gestionnaire plus complet sur fcSlider
+  // (il ecrit le champ, met a jour le ratio lie et realigne le curseur). On ne
+  // le remplace plus : on se contente d'aligner le ratio sur la valeur posee.
+  if(typeof _syncFcPair === 'function') _syncFcPair('lfc');
+  if(typeof _syncSlider === 'function') _syncSlider('pThresh', 'pThreshVal');
   // Robustesse : compte 0..n_iter (et non un pourcentage)
   ['robSlider', 'protRob'].forEach(function(id){
     var e = document.getElementById(id); if(!e) return;
     if(RULE.n_iter > 0){ e.max = RULE.n_iter; e.step = 1; }
     else { e.max = 0; e.disabled = true; e.title = 'Robustness score not computed (n_iter_robustness = 0)'; }
     e.value = 0;
+    // La robustesse est un COMPTE sur n_iter, pas un pourcentage : le champ de
+    // saisie doit avoir la meme borne, sinon il autoriserait un seuil
+    // inatteignable qui viderait le volcan sans explication.
+    var box = document.getElementById(id === 'robSlider' ? 'robVal' : 'protRobVal');
+    if(box && box.tagName === 'INPUT'){
+      box.max = e.max; box.value = 0; box.disabled = !!e.disabled;
+      if(e.disabled) box.title = e.title;
+    }
   });
   // Tableau DEP : rebrancher les contrôles sur les nouvelles fonctions, sans doublons
   var _ipt = window.initProtTable;
